@@ -162,6 +162,11 @@ function extractText(payload: unknown): string {
     .trim();
   if (!text) {
     const reason = data.candidates?.[0]?.finishReason;
+    if (reason === 'MAX_TOKENS') {
+      throw new GeminiError('format', 'رد Gemini اتقطع قبل ما يكمل الخطة.', {
+        hint: 'جرّب مدة أقصر أو فكرة أبسط، أو جرّب موديل تاني من الإعدادات.',
+      });
+    }
     throw new GeminiError('format', `Gemini رجّع رد فاضي${reason ? ` (${reason})` : ''}.`, {
       hint: 'جرّب توليد تاني، أو اختصر الفكرة شوية.',
     });
@@ -206,7 +211,7 @@ async function requestDirection(
       generationConfig: {
         temperature: 1,
         topP: 0.95,
-        maxOutputTokens: 8192,
+        maxOutputTokens: 16384,
         responseMimeType: 'application/json',
         responseSchema: RESPONSE_SCHEMA,
       },
