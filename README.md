@@ -9,7 +9,8 @@
 ## الحالة: المرحلة ١
 
 - شاشتين بس: كتابة الفكرة + المقاس + المدة + صور اختيارية → معاينة حية.
-- مفتاح Gemini بيتخزن في `localStorage` على جهاز المستخدم (BYOK). مفيش أي مفتاح في الكود.
+- مفتاح Gemini على السيرفر بس: Supabase Edge Function اسمها `studio-generate` (مجلد `supabase/functions/studio-generate`)،
+  والمفتاح مخزّن كـ secret (`GEMINI_API_KEY`). المتصفح بينادي الدالة، ومفيش أي مفتاح في الكود أو الريبو.
 - عقل المخرج الحر: `src/lib/prompt.ts` (البرومبت + JSON schema) و`src/lib/gemini.ts` (REST + إعادة محاولة تصحيح واحدة).
 - تحقق وتنقية: `src/lib/validate.ts` (حدود الكلمات، التباين، تثبيت المدد) و`src/lib/svg.ts` (allow-list لأشكال SVG).
 - محرك المعاينة: Remotion Player (`src/video/`).
@@ -24,11 +25,10 @@ npm run dev      # تطوير
 npm run build    # تحقق من الأنواع + بناء في dist/
 ```
 
-افتح الموقع، اضغط ترس الإعدادات، والصق مفتاحك من [Google AI Studio](https://aistudio.google.com/apikey)،
-واضغط «اختبار الاتصال».
+افتح الموقع، اكتب الفكرة، اختار المقاس والمدة، واضغط «توليد». مفيش أي إعداد أو مفتاح على المستخدم.
 
 ## ملاحظات أمان
 
-- المفتاح بيتخزن في المتصفح بس وبيتبعت لجوجل فقط (`x-goog-api-key` header).
+- المفتاح بيتقرأ جوه الدالة بس (server-side) وبيتبعت لجوجل من السيرفر (`x-goog-api-key` header).
 - أي SVG راجع من الموديل بيتعمله parse وallow-list قبل العرض، وبيتقدّم كـ `data:` URL في `<img>` —
   مفيش script ولا مراجع خارجية ولا `foreignObject`.

@@ -14,8 +14,6 @@ interface Props {
   onGenerate: () => void;
   busy: boolean;
   error: { message: string; hint?: string } | null;
-  hasKey: boolean;
-  onOpenSettings: () => void;
 }
 
 const BUSY_MESSAGES = [
@@ -39,8 +37,6 @@ export const ScreenIdea: React.FC<Props> = ({
   onGenerate,
   busy,
   error,
-  hasKey,
-  onOpenSettings,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [busyIndex, setBusyIndex] = useState(0);
@@ -194,15 +190,6 @@ export const ScreenIdea: React.FC<Props> = ({
             )}
           </button>
         </div>
-
-        {!hasKey ? (
-          <p className="mt-2.5 text-center text-[11px] text-ink/50">
-            محتاج مفتاح Gemini الأول.{' '}
-            <button type="button" className="font-semibold text-teal underline underline-offset-2" onClick={onOpenSettings}>
-              افتح الإعدادات
-            </button>
-          </p>
-        ) : null}
 
         {error ? (
           <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-red-800">

@@ -1,10 +1,22 @@
-import { BACKGROUNDS, FONTS, MOTIONS, PHOTO_FRAMES, SCENE_KINDS, SVG_PLACEMENTS, type Aspect } from '../types/video';
+// Supabase Edge Function: studio-generate
+// Holds the Gemini key server-side (GEMINI_API_KEY secret) so the browser never sees one.
+// Deploy: Supabase Dashboard -> Edge Functions -> studio-generate (verify JWT off), or
+//   supabase functions deploy studio-generate --no-verify-jwt --project-ref <ref>
+
+
+const FONTS = ['IBM Plex Sans Arabic', 'Cairo', 'Tajawal', 'Amiri'];
+const BACKGROUNDS = ['mesh', 'waves', 'rays', 'aurora', 'grain', 'grid'];
+const SCENE_KINDS = ['hook', 'statement', 'feature', 'list', 'quote', 'photo', 'cta'];
+const PHOTO_FRAMES = ['phone', 'glass', 'clean', 'circle', 'full'];
+const MOTIONS = ['rise', 'mask', 'slide', 'pop', 'drift', 'reveal'];
+const SVG_PLACEMENTS = ['backdrop', 'corner', 'side', 'badge'];
+type Aspect = string;
 
 /**
  * The art director's brief. No styles, no templates, no presets: the model
  * invents the whole visual world for this one idea, inside hard design rules.
  */
-export const SYSTEM_PROMPT = `أنت "المخرج الفني الحر" في استوديو موشن جرافيك عربي احترافي.
+const SYSTEM_PROMPT = `أنت "المخرج الفني الحر" في استوديو موشن جرافيك عربي احترافي.
 مهمتك: تقرأ فكرة المستخدم وتصمم لها عالماً بصرياً كاملاً وفريداً من الصفر، ثم تسلّمه كخطة مشاهد بصيغة JSON.
 
 ## المبدأ الجوهري
@@ -47,7 +59,7 @@ export const SYSTEM_PROMPT = `أنت "المخرج الفني الحر" في ا�
 - photo: صورة تقود المشهد، والـ subline تعليق قصير.
 - cta: دعوة لاتخاذ إجراء، والـ kicker هو اسم العلامة أو الحساب.`;
 
-export const RESPONSE_SCHEMA = {
+const RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
     title: { type: 'string', description: 'اسم قصير للفيديو' },
@@ -117,14 +129,14 @@ export const RESPONSE_SCHEMA = {
   propertyOrdering: ['title', 'concept', 'palette', 'headingFont', 'bodyFont', 'background', 'grain', 'scenes'],
 } as const;
 
-export interface UserPromptInput {
+interface UserPromptInput {
   idea: string;
   aspect: Aspect;
   durationSec: number;
   photoCount: number;
 }
 
-export function buildUserPrompt({ idea, aspect, durationSec, photoCount }: UserPromptInput): string {
+function buildUserPrompt({ idea, aspect, durationSec, photoCount }: UserPromptInput): string {
   const sceneHint =
     durationSec <= 15 ? '3 إلى 5 مشاهد' : durationSec <= 30 ? '4 إلى 6 مشاهد' : durationSec <= 60 ? '6 إلى 8 مشاهد' : '8 مشاهد';
   const photoLine =
@@ -141,3 +153,185 @@ ${photoLine}
 
 صمّم العالم البصري الكامل لهذه الفكرة، والتزم بكل القواعد، وارجع JSON فقط.`;
 }
+
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+const API_ROOT = 'https://generativelanguage.googleapis.com/v1beta';
+
+function json(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...CORS, 'content-type': 'application/json; charset=utf-8' },
+  });
+}
+
+function fail(message: string, hint: string | undefined, status = 400): Response {
+  return json({ error: { message, hint } }, status);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+async function gemini(path: string, key: string, init: RequestInit = {}): Promise<Response> {
+  return await fetch(`${API_ROOT}${path}`, {
+    ...init,
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': key, ...(init.headers ?? {}) },
+  });
+}
+
+function modelScore(name: string): number {
+  const match = name.match(/gemini-(\d+)(?:\.(\d+))?-flash/);
+  if (!match) return -1;
+  return Number(match[1]) * 100 + Number(match[2] ?? 0);
+}
+
+const MODEL_FALLBACKS = [
+  'gemini-3.5-flash',
+  'gemini-3-flash',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-flash-latest',
+];
+
+/** Picks the newest flash model the key can actually use (Google retires old ones). */
+async function pickModel(key: string): Promise<string> {
+  const res = await gemini('/models?pageSize=100', key);
+  if (!res.ok) throw new Error(`models ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const data = await res.json();
+  const available: string[] = (data.models ?? [])
+    .filter((m: { supportedGenerationMethods?: string[] }) =>
+      (m.supportedGenerationMethods ?? []).includes('generateContent'),
+    )
+    .map((m: { name?: string }) => String(m.name ?? '').replace(/^models\//, ''));
+  const flashModels = available
+    .filter((m) => /flash/.test(m) && !/thinking|image|tts|embedding|live|vision/i.test(m))
+    .sort((a, b) => modelScore(b) - modelScore(a));
+  if (flashModels[0]) return flashModels[0];
+  if (available[0]) return available[0];
+  throw new Error('no model available for this key');
+}
+
+function extractText(payload: any): string {
+  if (payload?.promptFeedback?.blockReason) {
+    throw new Error('blocked by safety filter');
+  }
+  const text = (payload?.candidates?.[0]?.content?.parts ?? [])
+    .map((part: { text?: string }) => part.text ?? '')
+    .join('')
+    .trim();
+  if (!text) {
+    const reason = payload?.candidates?.[0]?.finishReason ?? 'EMPTY';
+    throw new Error(`empty response (${reason})`);
+  }
+  return text;
+}
+
+function parseJson(text: string): unknown {
+  const cleaned = text.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/i, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  return JSON.parse(start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned);
+}
+
+async function askGemini(key: string, model: string, contents: unknown[]): Promise<string> {
+  const res = await gemini(`/models/${model}:generateContent`, key, {
+    method: 'POST',
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents,
+      generationConfig: {
+        temperature: 1,
+        topP: 0.95,
+        maxOutputTokens: 16384,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const body = (await res.text()).slice(0, 300);
+    if (res.status === 429) throw new Error('quota 429');
+    throw new Error(`gemini ${res.status}: ${body}`);
+  }
+  return extractText(await res.json());
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
+  if (req.method !== 'POST') return fail('الطريقة غير مدعومة.', undefined, 405);
+
+  const key = Deno.env.get('GEMINI_API_KEY');
+  if (!key) return fail('مفتاح Gemini مش متظبط على السيرفر.', 'GEMINI_API_KEY secret is missing', 500);
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return fail('الطلب مش صالح.', undefined, 400);
+  }
+
+  const idea = String(body?.idea ?? '').replace(/\s+/g, ' ').trim().slice(0, 700);
+  if (idea.length < 3) return fail('اكتب فكرتك الأول (٣ حروف على الأقل).', undefined, 400);
+
+  const aspect = ['9:16', '1:1', '16:9'].includes(body?.aspect) ? String(body.aspect) : '9:16';
+  const durationSec = clamp(Math.round(Number(body?.durationSec) || 30), 15, 90);
+  const photoCount = clamp(Math.round(Number(body?.photoCount) || 0), 0, 5);
+
+  try {
+    const listed = await pickModel(key);
+    const candidates = [listed, ...MODEL_FALLBACKS].filter((m, i, all) => m && all.indexOf(m) === i);
+    const userPrompt = buildUserPrompt({ idea, aspect, durationSec, photoCount });
+
+    let model = candidates[0];
+    let first = '';
+    let lastError = '';
+    for (const candidate of candidates) {
+      try {
+        first = await askGemini(key, candidate, [{ role: 'user', parts: [{ text: userPrompt }] }]);
+        model = candidate;
+        lastError = '';
+        break;
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : 'unknown';
+        if (!/404|not found|no longer available|unsupported/i.test(lastError)) throw error;
+      }
+    }
+    if (!first) throw new Error(lastError || 'no model answered');
+
+    try {
+      return json({ ok: true, model, direction: parseJson(first) });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'invalid json';
+      const repair = await askGemini(key, model, [
+        { role: 'user', parts: [{ text: userPrompt }] },
+        { role: 'model', parts: [{ text: first.slice(0, 12000) }] },
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `الـ JSON اللي رجّعته مش مطابق: ${reason}
+صلّحه والتزم بالمخطط والقواعد (عناوين قصيرة، ألوان hex، svg بأشكال مسموحة، camera بأرقام).
+ارجع JSON كامل فقط.`,
+            },
+          ],
+        },
+      ]);
+      return json({ ok: true, model, direction: parseJson(repair) });
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'unknown';
+    if (detail === 'quota 429') {
+      return fail('تجاوزنا حد الاستخدام المجاني مؤقتاً.', 'استنى دقيقة وجرّب تاني.', 429);
+    }
+    if (detail === 'blocked by safety filter') {
+      return fail('الطلب اترفض من فلتر المحتوى.', 'جرّب صياغة تانية للفكرة.', 400);
+    }
+    return fail('المخرج الفني مش قادر يرد دلوقتي.', detail.slice(0, 180), 502);
+  }
+});
