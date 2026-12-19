@@ -10,6 +10,8 @@ const SCENE_KINDS = ['hook', 'statement', 'feature', 'list', 'quote', 'photo', '
 const PHOTO_FRAMES = ['phone', 'glass', 'clean', 'circle', 'full'];
 const MOTIONS = ['rise', 'mask', 'slide', 'pop', 'drift', 'reveal'];
 const SVG_PLACEMENTS = ['backdrop', 'corner', 'side', 'badge'];
+const AUDIO_MOODS = ['space-cinematic', 'deep-calm', 'corporate-modern', 'upbeat-ad', 'spiritual-ambient'];
+const SOUND_KINDS = ['whoosh', 'pop', 'ding', 'click', 'impact', 'ambient'];
 type Aspect = string;
 
 /**
@@ -48,7 +50,18 @@ const SYSTEM_PROMPT = `أنت "المخرج الفني الحر" في استود
    phone (لقطة موبايل/تطبيق)، glass (كارت زجاجي شفاف)، clean (إطار نظيف)، circle (صورة شخصية)، full (صورة تملأ الكادر).
 10. اللغة: بنفس لغة فكرة المستخدم، وبالعربية الفصحى المبسطة أو المصرية الطبيعية حسب نبرة الفكرة. ممنوع إيموجي وممنوع علامات تعجب متكررة.
 11. emphasis: كلمة واحدة من العنوان تستحق لون الأكسنت (لازم تكون موجودة حرفياً في headline)، أو سيبها فاضية.
-12. الإخراج: JSON فقط مطابق للمخطط. ممنوع أي شرح خارج الـ JSON.
+12. الصوت: اختر audioMood واحد يناسب موضوع الفيديو:
+   space-cinematic (فضاء/تقنية/مستقبل)، deep-calm (سكن/راحة/صحة)، corporate-modern (أعمال/خدمات/تعليم)،
+   upbeat-ad (إعلان حماسي/عرض/خصم)، spiritual-ambient (ديني/روحاني/تأمل).
+13. لكل مشهد soundEvents من 1 إلى 3 أحداث كحد أقصى:
+   - whoosh عند الانتقال أو دخول مشهد جديد
+   - impact للمشهد الافتتاحي القوي فقط
+   - pop عند ظهور نص أو كارت أو صورة
+   - ding عند ظهور رقم أو إحصائية أو معلومة
+   - click عند الدعوة لاتخاذ إجراء (cta)
+   - ambient طبقة أجواء واحدة في مشهد هادئ فقط (وتكون أول حدث في المشهد)
+   كل حدث له at (من 0 إلى 1 داخل المشهد) و gain (من 0.3 إلى 1). ممنوع تكرار نفس المؤثر في كل المشاهد بنفس التوقيت.
+14. الإخراج: JSON فقط مطابق للمخطط. ممنوع أي شرح خارج الـ JSON.
 
 ## أنواع المشاهد
 - hook: جملة كبيرة في وسط الكادر، قوية، أول 2 ثانية.
@@ -80,6 +93,7 @@ const RESPONSE_SCHEMA = {
     bodyFont: { type: 'string', enum: FONTS },
     background: { type: 'string', enum: BACKGROUNDS },
     grain: { type: 'number' },
+    audioMood: { type: 'string', enum: AUDIO_MOODS },
     scenes: {
       type: 'array',
       items: {
@@ -95,6 +109,19 @@ const RESPONSE_SCHEMA = {
           photoFrame: { type: 'string', enum: PHOTO_FRAMES },
           motion: { type: 'string', enum: MOTIONS },
           emphasis: { type: 'string' },
+          soundEvents: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', enum: SOUND_KINDS },
+                at: { type: 'number' },
+                gain: { type: 'number' },
+              },
+              required: ['kind', 'at', 'gain'],
+              propertyOrdering: ['kind', 'at', 'gain'],
+            },
+          },
           camera: {
             type: 'object',
             properties: {
@@ -120,13 +147,13 @@ const RESPONSE_SCHEMA = {
             propertyOrdering: ['svg', 'placement', 'opacity'],
           },
         },
-        required: ['kind', 'seconds', 'headline', 'motion', 'camera'],
-        propertyOrdering: ['kind', 'seconds', 'kicker', 'headline', 'subline', 'items', 'photoIndex', 'photoFrame', 'motion', 'emphasis', 'camera', 'svgArt'],
+        required: ['kind', 'seconds', 'headline', 'motion', 'camera', 'soundEvents'],
+        propertyOrdering: ['kind', 'seconds', 'kicker', 'headline', 'subline', 'items', 'photoIndex', 'photoFrame', 'motion', 'emphasis', 'camera', 'svgArt', 'soundEvents'],
       },
     },
   },
-  required: ['title', 'concept', 'palette', 'headingFont', 'bodyFont', 'background', 'grain', 'scenes'],
-  propertyOrdering: ['title', 'concept', 'palette', 'headingFont', 'bodyFont', 'background', 'grain', 'scenes'],
+  required: ['title', 'concept', 'palette', 'headingFont', 'bodyFont', 'background', 'grain', 'audioMood', 'scenes'],
+  propertyOrdering: ['title', 'concept', 'palette', 'headingFont', 'bodyFont', 'background', 'grain', 'audioMood', 'scenes'],
 } as const;
 
 interface UserPromptInput {

@@ -1,5 +1,7 @@
 import {
   ASPECTS,
+  AUDIO_MOODS,
+  SOUND_KINDS,
   BACKGROUNDS,
   FONTS,
   MOTIONS,
@@ -7,6 +9,7 @@ import {
   SCENE_KINDS,
   SVG_PLACEMENTS,
   type Aspect,
+  type AudioMood,
   type BackgroundStyle,
   type Camera,
   type Direction,
@@ -17,6 +20,8 @@ import {
   type Scene,
   type SceneKind,
   type SceneSvg,
+  type SoundEvent,
+  type SoundKind,
   type SvgPlacement,
   type VideoSpec,
 } from '../types/video';
@@ -123,6 +128,42 @@ function normalizeSvgArt(raw: unknown): SceneSvg | null {
   };
 }
 
+const DEFAULT_SFX: Record<string, SoundEvent[]> = {
+  hook: [{ kind: 'impact', at: 0.02, gain: 0.9 }],
+  statement: [{ kind: 'whoosh', at: 0.02, gain: 0.6 }],
+  feature: [
+    { kind: 'whoosh', at: 0.02, gain: 0.5 },
+    { kind: 'pop', at: 0.22, gain: 0.55 },
+  ],
+  list: [
+    { kind: 'whoosh', at: 0.02, gain: 0.45 },
+    { kind: 'ding', at: 0.35, gain: 0.4 },
+  ],
+  quote: [{ kind: 'pop', at: 0.12, gain: 0.45 }],
+  photo: [{ kind: 'whoosh', at: 0.02, gain: 0.5 }],
+  cta: [
+    { kind: 'pop', at: 0.12, gain: 0.5 },
+    { kind: 'click', at: 0.55, gain: 0.7 },
+  ],
+};
+
+function normalizeSoundEvents(raw: unknown, kind: SceneKind): SoundEvent[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const cleaned = list
+    .map((item) => {
+      const event = (item ?? {}) as Record<string, unknown>;
+      const eventKind = pick<SoundKind>(event.kind, SOUND_KINDS, 'pop');
+      return {
+        kind: eventKind,
+        at: Math.min(0.98, Math.max(0, num(event.at, 0.1))),
+        gain: Math.min(1, Math.max(0.1, num(event.gain, 0.6))),
+      };
+    })
+    .slice(0, 4);
+  if (cleaned.length) return cleaned;
+  return DEFAULT_SFX[kind] ?? [{ kind: 'pop', at: 0.1, gain: 0.5 }];
+}
+
 function normalizeScene(raw: unknown, photoCount: number, index: number): Scene {
   const s = (raw ?? {}) as Record<string, unknown>;
   const headline = limitWords(asString(s.headline, 140), HEADLINE_WORDS);
@@ -162,6 +203,7 @@ function normalizeScene(raw: unknown, photoCount: number, index: number): Scene 
     camera: normalizeCamera(s.camera),
     svgArt: normalizeSvgArt(s.svgArt),
     emphasis: emphasis && headline.includes(emphasis) ? emphasis : undefined,
+    soundEvents: normalizeSoundEvents(s.soundEvents, kind),
   };
 }
 
@@ -181,6 +223,7 @@ function normalizeDirection(raw: unknown, photoCount: number): Direction {
     bodyFont: pick<FontId>(d.bodyFont, FONTS, 'IBM Plex Sans Arabic'),
     background: pick<BackgroundStyle>(d.background, BACKGROUNDS, 'mesh'),
     grain: Math.min(1, Math.max(0, num(d.grain, 0.18))),
+    audioMood: pick<AudioMood>(d.audioMood, AUDIO_MOODS, 'corporate-modern'),
     scenes,
   };
 }

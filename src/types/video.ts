@@ -11,6 +11,25 @@ export type SceneKind = 'hook' | 'statement' | 'feature' | 'list' | 'quote' | 'p
 export type PhotoFrame = 'phone' | 'glass' | 'clean' | 'circle' | 'full';
 export type MotionPreset = 'rise' | 'mask' | 'slide' | 'pop' | 'drift' | 'reveal';
 export type SvgPlacement = 'backdrop' | 'corner' | 'side' | 'badge';
+export type AudioMood = 'space-cinematic' | 'deep-calm' | 'corporate-modern' | 'upbeat-ad' | 'spiritual-ambient';
+export type SoundKind = 'whoosh' | 'pop' | 'ding' | 'click' | 'impact' | 'ambient';
+
+export const AUDIO_MOODS: AudioMood[] = [
+  'space-cinematic',
+  'deep-calm',
+  'corporate-modern',
+  'upbeat-ad',
+  'spiritual-ambient',
+];
+export const SOUND_KINDS: SoundKind[] = ['whoosh', 'pop', 'ding', 'click', 'impact', 'ambient'];
+
+export interface SoundEvent {
+  kind: SoundKind;
+  /** where inside the scene, 0 = first frame, 1 = last frame */
+  at: number;
+  gain: number;
+}
+
 export type FontId = 'IBM Plex Sans Arabic' | 'Cairo' | 'Tajawal' | 'Amiri';
 
 export const FONTS: FontId[] = ['IBM Plex Sans Arabic', 'Cairo', 'Tajawal', 'Amiri'];
@@ -74,6 +93,7 @@ export interface Scene {
   svgArt?: SceneSvg | null;
   /** a word inside the headline that should carry the accent colour */
   emphasis?: string;
+  soundEvents?: SoundEvent[];
 }
 
 export interface Direction {
@@ -86,6 +106,7 @@ export interface Direction {
   background: BackgroundStyle;
   /** 0 = clean, 1 = heavy film grain */
   grain: number;
+  audioMood: AudioMood;
   scenes: Scene[];
 }
 

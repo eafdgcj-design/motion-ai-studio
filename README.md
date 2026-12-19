@@ -15,7 +15,12 @@
 - تحقق وتنقية: `src/lib/validate.ts` (حدود الكلمات، التباين، تثبيت المدد) و`src/lib/svg.ts` (allow-list لأشكال SVG).
 - محرك المعاينة: Remotion Player (`src/video/`).
 
-المرحلة ٢: الموسيقى الخلفية + المؤثرات الصوتية. المرحلة ٣: تصدير MP4.
+**المرحلة ٢ (منفّذة):** صوت كامل — `audioMood` و`soundEvents` من المخرج، محرك مؤثرات Web Audio
+(`src/lib/audioEngine.ts`: whoosh / pop / ding / click / impact / ambient، متولّدة برمجياً)،
+٤ مقطوعات مدمجة متولّدة، رفع موسيقى يُحفظ في IndexedDB، وشرائط مستوى منفصلة للموسيقى (20%) والمؤثرات (60%).
+نفس المحرك يقدر يرندر OfflineAudioContext للمرحلة ٣.
+
+المرحلة ٣: تصدير MP4.
 
 ## التشغيل
 

@@ -1,5 +1,7 @@
 import { Player, type PlayerRef } from '@remotion/player';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BUILT_IN_TRACKS, PreviewAudio, renderTrack, type MusicTrackDef } from '../lib/audioEngine';
+import { listUploads, saveUpload, type StoredTrack } from '../lib/musicLibrary';
 import type { VideoSpec } from '../types/video';
 import { MotionVideo } from '../video/MotionVideo';
 
@@ -17,17 +19,39 @@ function clock(seconds: number): string {
 export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
   const playerRef = useRef<PlayerRef>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const audioRef = useRef<PreviewAudio | null>(null);
+  const frameRef = useRef(0);
+  const bufferCache = useRef<Map<string, AudioBuffer>>(new Map());
+  const auditionTimer = useRef<number | null>(null);
+  const uploadInput = useRef<HTMLInputElement>(null);
+
   const frames = spec.direction.scenes.reduce(
     (acc, scene) => acc + Math.max(1, Math.round(scene.seconds * spec.fps)),
     0,
   );
-  // start a beat into the hook so the paused preview already shows a composed frame
   const startFrame = Math.min(Math.max(0, frames - 1), Math.round(spec.fps * 0.7));
 
   const [playing, setPlaying] = useState(false);
   const [frame, setFrame] = useState(startFrame);
   const [stage, setStage] = useState({ width: 0, height: 0 });
-  const ratio = spec.width / spec.height;
+
+  const [musicChoice, setMusicChoice] = useState<string>('none');
+  const [musicBuffer, setMusicBuffer] = useState<AudioBuffer | null>(null);
+  const [musicVolume, setMusicVolume] = useState(0.2);
+  const [sfxVolume, setSfxVolume] = useState(0.6);
+  const [uploads, setUploads] = useState<StoredTrack[]>([]);
+  const [auditioning, setAuditioning] = useState<string | null>(null);
+  const [musicBusy, setMusicBusy] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const engine = useCallback((): PreviewAudio => {
+    if (!audioRef.current) audioRef.current = new PreviewAudio();
+    return audioRef.current;
+  }, []);
+
+  useEffect(() => {
+    void listUploads().then(setUploads);
+  }, []);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -39,10 +63,14 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
     return () => observer.disconnect();
   }, []);
 
+  // player events -> play state + frame
   useEffect(() => {
     const player = playerRef.current;
     if (!player) return;
-    const onTime = (event: { detail: { frame: number } }) => setFrame(event.detail.frame);
+    const onTime = (event: { detail: { frame: number } }) => {
+      frameRef.current = event.detail.frame;
+      setFrame(event.detail.frame);
+    };
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
     player.addEventListener('timeupdate', onTime);
@@ -59,9 +87,137 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
     };
   }, [spec]);
 
+  const loadBuffer = useCallback(
+    async (choice: string): Promise<AudioBuffer | null> => {
+      if (choice === 'none') return null;
+      const cached = bufferCache.current.get(choice);
+      if (cached) return cached;
+      if (choice.startsWith('builtin-')) {
+        const track = BUILT_IN_TRACKS.find((item) => item.id === choice);
+        if (!track) return null;
+        const buffer = await renderTrack(track);
+        bufferCache.current.set(choice, buffer);
+        return buffer;
+      }
+      const upload = uploads.find((item) => item.id === choice);
+      if (!upload) return null;
+      try {
+        const buffer = await engine().decode(await upload.blob.arrayBuffer());
+        bufferCache.current.set(choice, buffer);
+        return buffer;
+      } catch {
+        setUploadError('الملف ده مش مقروء كصوت. جرّب MP3 أو WAV.');
+        return null;
+      }
+    },
+    [engine, uploads],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setMusicBusy(true);
+    void loadBuffer(musicChoice).then((buffer) => {
+      if (cancelled) return;
+      setMusicBuffer(buffer);
+      setMusicBusy(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadBuffer, musicChoice]);
+
+  const stopAudio = useCallback(() => {
+    engine().stop();
+    setAuditioning(null);
+  }, [engine]);
+
+  const startAudio = useCallback(
+    (fromFrame: number) => {
+      engine()
+        .start({
+          spec,
+          fromFrame,
+          sfxVolume,
+          musicVolume,
+          music: musicBuffer,
+        })
+        .catch(() => undefined);
+    },
+    [engine, musicBuffer, musicVolume, sfxVolume, spec],
+  );
+
+  // keep audio glued to the player state
+  useEffect(() => {
+    if (playing) startAudio(frameRef.current);
+    else engine().stop();
+  }, [engine, playing, startAudio]);
+
+  useEffect(() => {
+    engine().setSfxVolume(sfxVolume);
+  }, [engine, sfxVolume]);
+
+  useEffect(() => {
+    engine().setMusicVolume(musicVolume);
+  }, [engine, musicVolume]);
+
+  useEffect(() => () => {
+    if (auditionTimer.current) window.clearTimeout(auditionTimer.current);
+    audioRef.current?.stop();
+  }, []);
+
+  const audition = async (choice: string) => {
+    const buffer = await loadBuffer(choice);
+    if (!buffer) return;
+    playerRef.current?.pause();
+    stopAudio();
+    setAuditioning(choice);
+    await engine().start({
+      spec,
+      fromFrame: 0,
+      sfxVolume: 0,
+      musicVolume: Math.max(0.25, musicVolume),
+      music: buffer,
+    });
+    auditionTimer.current = window.setTimeout(() => {
+      engine().stop();
+      setAuditioning(null);
+    }, 6000);
+  };
+
+  const handleSeek = (value: number) => {
+    frameRef.current = value;
+    setFrame(value);
+    playerRef.current?.seekTo(value);
+    if (playing) startAudio(value);
+  };
+
+  const togglePlay = async () => {
+    await engine().unlock();
+    playerRef.current?.toggle();
+  };
+
+  const handleUpload = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setUploadError(null);
+    const saved = await saveUpload(file);
+    if (!saved) {
+      setUploadError('مش قادر أقرأ الملف. استخدم MP3 أو WAV.');
+      return;
+    }
+    setUploads((current) => [saved, ...current]);
+    setMusicChoice(saved.id);
+  };
+
+  const ratio = spec.width / spec.height;
   const maxHeight = Math.min(stage.height || 420, 620);
   const width = Math.min(stage.width || 320, maxHeight * ratio);
   const height = width / ratio;
+
+  const chip = (active: boolean) =>
+    `shrink-0 rounded-xl border px-3 py-2 text-right transition ${
+      active ? 'border-ink bg-ink text-ivory' : 'border-ink/12 bg-white/70 text-ink/75 hover:border-teal'
+    }`;
 
   return (
     <div className="flex flex-col gap-4 pt-2">
@@ -79,11 +235,7 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
       <div className="card overflow-hidden p-2.5">
         <div ref={stageRef} className="flex w-full items-center justify-center" style={{ height: 'min(58vh, 620px)' }}>
           {width > 0 ? (
-            <div
-              dir="ltr"
-              className="relative overflow-hidden rounded-xl bg-black shadow-soft"
-              style={{ width, height, direction: 'ltr' }}
-            >
+            <div dir="ltr" className="relative overflow-hidden rounded-xl bg-black shadow-soft" style={{ width, height, direction: 'ltr' }}>
               <Player
                 ref={playerRef}
                 component={MotionVideo}
@@ -103,7 +255,7 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
               {!playing ? (
                 <button
                   type="button"
-                  onClick={() => playerRef.current?.play()}
+                  onClick={togglePlay}
                   aria-label="تشغيل المعاينة"
                   className="absolute inset-0 grid place-items-center bg-ink/15 transition hover:bg-ink/20"
                 >
@@ -121,7 +273,7 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
         <div className="mt-2.5 flex items-center gap-3 px-1 pb-1">
           <button
             type="button"
-            onClick={() => playerRef.current?.toggle()}
+            onClick={togglePlay}
             aria-label={playing ? 'إيقاف' : 'تشغيل'}
             className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-ink text-ivory transition hover:bg-ink-deep"
           >
@@ -136,13 +288,12 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
               </svg>
             )}
           </button>
-
           <input
             type="range"
             min={0}
             max={Math.max(0, frames - 1)}
             value={frame}
-            onChange={(event) => playerRef.current?.seekTo(Number(event.target.value))}
+            onChange={(event) => handleSeek(Number(event.target.value))}
             className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-ink/15 accent-teal"
             aria-label="شريط التقدم"
           />
@@ -152,27 +303,123 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
         </div>
       </div>
 
-      <div className="card flex items-center justify-between gap-3 p-3.5 opacity-70">
-        <div>
-          <p className="text-[13px] font-semibold text-ink">الموسيقى الخلفية</p>
-          <p className="mt-0.5 text-[11px] text-ink/50">مكتبة مدمجة + رفع ملف من جهازك + مستوى الصوت</p>
+      <div className="card p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[13px] font-semibold text-ink">الموسيقى الخلفية</p>
+            <p className="mt-0.5 text-[11px] text-ink/50">مقطوعات مدمجة، أو ارفع ملفك — بيتحفظ على جهازك.</p>
+          </div>
+          <button type="button" className="btn-ghost shrink-0 py-1.5 text-[11px]" onClick={() => uploadInput.current?.click()}>
+            ارفع موسيقى
+          </button>
+          <input
+            ref={uploadInput}
+            type="file"
+            accept="audio/*,.mp3,.wav,.m4a,.ogg"
+            className="hidden"
+            onChange={(event) => {
+              void handleUpload(event.target.files);
+              event.target.value = '';
+            }}
+          />
         </div>
-        <span className="shrink-0 rounded-lg bg-gold/25 px-2 py-1 text-[10px] font-bold text-ink/70">المرحلة ٢</span>
+
+        <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+          <button type="button" onClick={() => setMusicChoice('none')} className={chip(musicChoice === 'none')}>
+            <span className="block text-[12px] font-semibold">بدون موسيقى</span>
+            <span className="block text-[10px] opacity-60">مؤثرات بس</span>
+          </button>
+
+          {BUILT_IN_TRACKS.map((track: MusicTrackDef) => (
+            <div key={track.id} className={`${chip(musicChoice === track.id)} flex items-center gap-2`}>
+              <button
+                type="button"
+                onClick={() => void audition(track.id)}
+                aria-label={`استمع إلى ${track.name}`}
+                className={`grid h-7 w-7 place-items-center rounded-full ${
+                  musicChoice === track.id ? 'bg-ivory/20 text-ivory' : 'bg-ink/8 text-ink/70'
+                }`}
+              >
+                {auditioning === track.id ? '■' : '▶'}
+              </button>
+              <button type="button" onClick={() => setMusicChoice(track.id)} className="text-right">
+                <span className="block text-[12px] font-semibold">{track.name}</span>
+                <span className="block text-[10px] opacity-60">{track.note}</span>
+              </button>
+            </div>
+          ))}
+
+          {uploads.map((track) => (
+            <div key={track.id} className={`${chip(musicChoice === track.id)} flex items-center gap-2`}>
+              <button
+                type="button"
+                onClick={() => void audition(track.id)}
+                aria-label={`استمع إلى ${track.name}`}
+                className={`grid h-7 w-7 place-items-center rounded-full ${
+                  musicChoice === track.id ? 'bg-ivory/20 text-ivory' : 'bg-ink/8 text-ink/70'
+                }`}
+              >
+                {auditioning === track.id ? '■' : '▶'}
+              </button>
+              <button type="button" onClick={() => setMusicChoice(track.id)} className="text-right">
+                <span className="block max-w-[110px] truncate text-[12px] font-semibold">{track.name}</span>
+                <span className="block text-[10px] opacity-60">من جهازك</span>
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {uploadError ? <p className="mt-2 text-[11px] text-red-600">{uploadError}</p> : null}
+
+        <div className="mt-3 flex items-center gap-3">
+          <span className="w-24 shrink-0 text-[11px] font-medium text-ink/60">صوت الموسيقى</span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={Math.round(musicVolume * 100)}
+            onChange={(event) => setMusicVolume(Number(event.target.value) / 100)}
+            className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-ink/15 accent-teal"
+            aria-label="مستوى صوت الموسيقى"
+          />
+          <span dir="ltr" className="w-9 shrink-0 text-[11px] tabular-nums text-ink/55">
+            {musicBusy ? '…' : `${Math.round(musicVolume * 100)}%`}
+          </span>
+        </div>
       </div>
 
-      <div className="card flex items-center justify-between gap-3 p-3.5 opacity-70">
-        <div>
-          <p className="text-[13px] font-semibold text-ink">المؤثرات الصوتية</p>
-          <p className="mt-0.5 text-[11px] text-ink/50">متزامنة مع الحركة، ومستوى صوت فقط</p>
+      <div className="card p-3.5">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-[13px] font-semibold text-ink">المؤثرات الصوتية</p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-ink/50">
+              مربوطة بحركة كل مشهد تلقائياً ({spec.direction.audioMood === 'upbeat-ad' ? 'طاقة عالية' : 'مزاج الفيديو'}). مستوى الصوت بس.
+            </p>
+          </div>
+          <span className="shrink-0 rounded-lg bg-teal/15 px-2 py-1 text-[10px] font-bold text-teal">تلقائي</span>
         </div>
-        <span className="shrink-0 rounded-lg bg-gold/25 px-2 py-1 text-[10px] font-bold text-ink/70">المرحلة ٢</span>
+        <div className="mt-3 flex items-center gap-3">
+          <span className="w-24 shrink-0 text-[11px] font-medium text-ink/60">صوت المؤثرات</span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={Math.round(sfxVolume * 100)}
+            onChange={(event) => setSfxVolume(Number(event.target.value) / 100)}
+            className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-ink/15 accent-teal"
+            aria-label="مستوى المؤثرات الصوتية"
+          />
+          <span dir="ltr" className="w-9 shrink-0 text-[11px] tabular-nums text-ink/55">
+            {Math.round(sfxVolume * 100)}%
+          </span>
+        </div>
       </div>
 
       <div>
         <button type="button" className="btn-primary" disabled>
           تحميل الفيديو
         </button>
-        <p className="mt-2 text-center text-[11px] text-ink/40">تصدير MP4 بيتفعّل في المرحلة ٣، بعد الموسيقى والمؤثرات.</p>
+        <p className="mt-2 text-center text-[11px] text-ink/40">تصدير MP4 بيتفعّل في المرحلة ٣، بالصوت اللي سمعته هنا.</p>
       </div>
 
       <button type="button" onClick={onNew} className="btn-ghost mx-auto">
