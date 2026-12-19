@@ -1,0 +1,100 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-ivory text-ink font-ui antialiased;
+    background-image:
+      radial-gradient(1200px 600px at 100% -10%, rgba(85, 169, 154, 0.16), transparent 60%),
+      radial-gradient(900px 500px at -10% 110%, rgba(233, 185, 110, 0.18), transparent 60%);
+    background-attachment: fixed;
+  }
+  ::selection {
+    background: rgba(85, 169, 154, 0.28);
+  }
+  input,
+  textarea,
+  button {
+    font-family: inherit;
+  }
+  textarea::placeholder {
+    @apply text-ink/35;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl2 border border-ink/10 bg-white/85 shadow-card backdrop-blur-sm;
+  }
+  .btn-primary {
+    @apply inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-ink px-6 py-4 text-base font-semibold text-ivory shadow-soft transition
+      hover:bg-ink-deep active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-2xl border border-ink/15 bg-white/60 px-4 py-2.5 text-sm font-medium text-ink transition hover:bg-white active:scale-[0.99];
+  }
+  .chip {
+    @apply inline-flex items-center justify-center rounded-xl border border-ink/12 bg-white/70 px-3 py-2 text-sm font-medium text-ink/70 transition;
+  }
+  .chip-active {
+    @apply border-ink bg-ink text-ivory shadow-sm;
+  }
+  .label {
+    @apply mb-2 block text-xs font-semibold tracking-wide text-ink/55;
+  }
+}
+
+@keyframes mas-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spinner {
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 999px;
+  border: 2px solid rgba(245, 242, 233, 0.35);
+  border-top-color: #f5f2e9;
+  animation: mas-spin 0.8s linear infinite;
+}
+@keyframes mas-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.pulse-dot {
+  animation: mas-pulse 1.6s ease-in-out infinite;
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #173f5f;
+  border: 2px solid #f5f2e9;
+  box-shadow: 0 1px 4px rgba(23, 63, 95, 0.35);
+  cursor: pointer;
+}
+input[type='range']::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #173f5f;
+  border: 2px solid #f5f2e9;
+  cursor: pointer;
+}
