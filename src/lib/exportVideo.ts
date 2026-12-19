@@ -1,7 +1,6 @@
-import { canRenderMediaOnWeb, renderMediaOnWeb, type RenderMediaOnWebOptions } from '@remotion/web-renderer';
 import type { VideoSpec } from '../types/video';
-import { MotionVideo, type MotionVideoProps } from '../video/MotionVideo';
-import { audioBufferToWav, renderMix } from './audioEngine';
+import { renderMix } from './audioEngine';
+import { drawFrame, loadAssets } from './canvasRenderer';
 
 export type ExportQuality = '720p' | '1080p';
 export type ExportFormat = 'mp4' | 'webm';
@@ -36,88 +35,140 @@ function scaleFor(spec: VideoSpec, quality: ExportQuality): number {
   return longEdge / Math.max(spec.width, spec.height);
 }
 
-export async function checkExportSupport(spec: VideoSpec): Promise<boolean> {
-  try {
-    const result = await canRenderMediaOnWeb({
-      container: 'mp4',
-      videoCodec: 'h264',
-      audioCodec: 'aac',
-      width: spec.width,
-      height: spec.height,
-    });
-    return result.canRender;
-  } catch {
-    return false;
+function pickMime(): string {
+  // MP4 first (it carries a proper duration header), then WebM for browsers
+  // that cannot record MP4 at all. The real format is shown to the user.
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+  for (const candidate of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(candidate)) return candidate;
   }
+  return 'video/webm';
 }
 
 /**
- * Renders the real composition frame by frame in the browser, mixes the audio
- * offline, and muxes MP4 (H.264 + AAC). Falls back to WebM (VP9 + Opus) when the
- * browser cannot do H.264/AAC in WebCodecs, and reports the real format.
+ * Renders every frame with Canvas 2D at a computed time (frame / fps), records it
+ * with MediaRecorder, and records the offline audio mix on the same clock.
+ * MediaRecorder captures in real time, so the export takes about as long as the video.
  */
+/** Canvas measures text with whatever font is ready: force the real webfonts first. */
+async function ensureFonts(spec: VideoSpec): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts) return;
+  const unit = Math.min(spec.width, spec.height);
+  const sizes = [0.022, 0.03, 0.058, 0.072, 0.088].map((factor) => Math.round(unit * factor));
+  const jobs: Promise<unknown>[] = [];
+  for (const family of [spec.direction.headingFont, spec.direction.bodyFont]) {
+    for (const size of sizes) {
+      jobs.push(document.fonts.load(`800 ${size}px "${family}"`, 'ابجد').catch(() => undefined));
+      jobs.push(document.fonts.load(`400 ${size}px "${family}"`, 'ابجد').catch(() => undefined));
+    }
+  }
+  await Promise.all(jobs);
+  await document.fonts.ready.catch(() => undefined);
+}
+
 export async function exportVideo(request: ExportRequest): Promise<ExportResult> {
   const { spec, photos, music, musicVolume, sfxVolume, quality, signal, onProgress } = request;
 
-  onProgress(4, 'بنجهّز الصوت…');
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('المتصفح ده مش بيدعم التسجيل.');
+  }
+
+  onProgress(2, 'بنجهّز الخطوط والصوت…');
+  await ensureFonts(spec);
   const mixed = await renderMix({ spec, music, musicVolume, sfxVolume });
-  const wav = audioBufferToWav(mixed);
-  const audioSrc = URL.createObjectURL(wav);
+  const assets = await loadAssets(spec, photos);
 
-  const durationInFrames = frameCount(spec);
   const scale = scaleFor(spec, quality);
+  const width = Math.round((spec.width * scale) / 2) * 2;
+  const height = Math.round((spec.height * scale) / 2) * 2;
 
-  const inputProps: MotionVideoProps = { spec, photos, audioSrc };
-  const composition = {
-    component: MotionVideo,
-    id: 'motion-ai-studio',
-    width: spec.width,
-    height: spec.height,
-    fps: spec.fps,
-    durationInFrames,
-    defaultProps: inputProps,
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('الرسم على الكانفس مش متاح.');
+
+  const duration = spec.direction.scenes.reduce((total, scene) => total + scene.seconds, 0);
+
+  const AudioCtor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const audioCtx = new AudioCtor();
+  const destination = audioCtx.createMediaStreamDestination();
+  const source = audioCtx.createBufferSource();
+  source.buffer = mixed;
+  source.connect(destination);
+
+  const stream = canvas.captureStream(30);
+  destination.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
+
+  const mime = pickMime();
+  const recorder = new MediaRecorder(stream, {
+    mimeType: mime,
+    videoBitsPerSecond: quality === '1080p' ? 8_000_000 : 4_000_000,
+    audioBitsPerSecond: 128_000,
+  });
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (event) => {
+    if (event.data.size > 0) chunks.push(event.data);
   };
+  const stopped = new Promise<void>((resolve) => {
+    recorder.onstop = () => resolve();
+  });
 
-  const run = async (container: ExportFormat, videoCodec: 'h264' | 'vp9', audioCodec: 'aac' | 'opus') => {
-    const options: RenderMediaOnWebOptions<any, MotionVideoProps> = {
-      composition,
-      inputProps,
-      container,
-      videoCodec,
-      audioCodec,
-      videoBitrate: quality === '1080p' ? 'high' : 'medium',
-      scale,
-      signal,
-      muted: false,
-      // Remotion free licence: this is an individual project
-      licenseKey: 'free-license',
-      onProgress: (progress) => {
-        const percent = Math.min(96, 8 + Math.round(progress.progress * 88));
-        onProgress(percent, 'بنرسم المشاهد ونضغط الفيديو…');
-      },
+  // first frame before the recorder starts so the file never opens on black
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  drawFrame(ctx, spec, assets, 0, scale);
+  recorder.start(250);
+  await audioCtx.resume();
+  source.start();
+
+  const startedAt = performance.now();
+  let aborted = false;
+
+  await new Promise<void>((resolve) => {
+    const tick = () => {
+      if (signal.aborted) {
+        aborted = true;
+        resolve();
+        return;
+      }
+      const elapsed = (performance.now() - startedAt) / 1000;
+      const time = Math.min(duration, elapsed);
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      drawFrame(ctx, spec, assets, time, scale);
+      const percent = Math.min(95, 5 + Math.round((time / duration) * 90));
+      onProgress(percent, 'بنرسم ونسجّل الفيديو في الوقت الحقيقي…');
+      if (elapsed >= duration) {
+        resolve();
+        return;
+      }
+      window.setTimeout(tick, 1000 / 30);
     };
-    return await renderMediaOnWeb(options);
-  };
+    window.setTimeout(tick, 1000 / 30);
+  });
 
   try {
-    let format: ExportFormat = 'mp4';
-    let result;
-    try {
-      result = await run('mp4', 'h264', 'aac');
-    } catch (error) {
-      if (signal.aborted) throw error;
-      onProgress(10, 'المتصفح مش بيدعم MP4 — بنصدّر WebM…');
-      format = 'webm';
-      result = await run('webm', 'vp9', 'opus');
-    }
-
-    onProgress(97, 'بنكتب الملف…');
-    const blob = await result.getBlob();
-    const mime = blob.type || (format === 'mp4' ? 'video/mp4' : 'video/webm');
-    return { blob, format, mime, bytes: blob.size };
-  } finally {
-    URL.revokeObjectURL(audioSrc);
+    source.stop();
+  } catch {
+    /* already stopped */
   }
+  if (recorder.state !== 'inactive') recorder.stop();
+  await stopped;
+  stream.getTracks().forEach((track) => track.stop());
+  await audioCtx.close().catch(() => undefined);
+
+  if (aborted) throw new DOMException('cancelled', 'AbortError');
+
+  onProgress(98, 'بنكتب الملف…');
+  const format: ExportFormat = mime.includes('mp4') ? 'mp4' : 'webm';
+  const blob = new Blob(chunks, { type: format === 'mp4' ? 'video/mp4' : 'video/webm' });
+  if (!blob.size) throw new Error('الملف طلع فاضي. جرّب تاني.');
+  return { blob, format, mime, bytes: blob.size };
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
