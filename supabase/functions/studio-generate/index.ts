@@ -182,24 +182,45 @@ ${photoLine}
 }
 
 
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const PAGES_ORIGIN = 'https://eafdgcj-design.github.io';
+
+/** CORS headers echo the caller only when the caller is allowed. */
+function corsHeaders(origin: string | null) {
+  return {
+    'Access-Control-Allow-Origin': origin ?? PAGES_ORIGIN,
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+}
+
+/**
+ * Only the published site and local dev may call this function.
+ * Verify JWT is off, so this keeps a shared link from being an open API.
+ * Origin/Referer are browser-enforced headers: this stops other websites and
+ * casual link sharing, not a scripted client that sets its own headers.
+ */
+function callerOrigin(req: Request): { allowed: boolean; origin: string | null } {
+  const origin = req.headers.get('origin');
+  let candidate = origin;
+  if (!candidate) {
+    const referer = req.headers.get('referer');
+    if (referer) {
+      try {
+        candidate = new URL(referer).origin;
+      } catch {
+        candidate = null;
+      }
+    }
+  }
+  if (!candidate) return { allowed: false, origin: null };
+  if (candidate === PAGES_ORIGIN) return { allowed: true, origin: candidate };
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(candidate)) return { allowed: true, origin: candidate };
+  return { allowed: false, origin: candidate };
+}
 
 const API_ROOT = 'https://generativelanguage.googleapis.com/v1beta';
 
-function json(payload: unknown, status = 200): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { ...CORS, 'content-type': 'application/json; charset=utf-8' },
-  });
-}
-
-function fail(message: string, hint: string | undefined, status = 400): Response {
-  return json({ error: { message, hint } }, status);
-}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -290,7 +311,24 @@ async function askGemini(key: string, model: string, contents: unknown[]): Promi
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
+  const caller = callerOrigin(req);
+  const cors = corsHeaders(caller.allowed ? caller.origin : null);
+
+  const json = (payload: unknown, status = 200): Response =>
+    new Response(JSON.stringify(payload), {
+      status,
+      headers: { ...cors, 'content-type': 'application/json; charset=utf-8' },
+    });
+  const fail = (message: string, hint: string | undefined, status = 400): Response =>
+    json({ error: { message, hint } }, status);
+
+  if (req.method === 'OPTIONS') {
+    if (!caller.allowed) return new Response('forbidden origin', { status: 403, headers: cors });
+    return new Response('ok', { headers: cors });
+  }
+  if (!caller.allowed) {
+    return fail('الطلب ده مش مسموح من المصدر اللي جاي منه.', 'الاستخدام متاح من الموقع الرسمي بس.', 403);
+  }
   if (req.method !== 'POST') return fail('الطريقة غير مدعومة.', undefined, 405);
 
   const key = Deno.env.get('GEMINI_API_KEY');
