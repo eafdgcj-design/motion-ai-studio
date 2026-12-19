@@ -326,7 +326,7 @@ Deno.serve(async (req: Request) => {
         break;
       } catch (error) {
         lastError = error instanceof Error ? error.message : 'unknown';
-        if (!/404|not found|no longer available|unsupported/i.test(lastError)) throw error;
+        if (!/404|not found|no longer available|unsupported|503|high demand|overloaded|429/i.test(lastError)) throw error;
       }
     }
     if (!first) throw new Error(lastError || 'no model answered');
