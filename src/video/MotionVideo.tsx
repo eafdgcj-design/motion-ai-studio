@@ -34,7 +34,13 @@ export const MotionVideo: React.FC<MotionVideoProps> = ({ spec, photos }) => {
       <Background direction={direction} />
       {scenes.map(({ scene, index, from, durationInFrames }) => (
         <Sequence key={index} from={from} durationInFrames={durationInFrames} name={`مشهد ${index + 1}`}>
-          <SceneView scene={scene} direction={direction} photos={photos} durationInFrames={durationInFrames} />
+          <SceneView
+            scene={scene}
+            direction={direction}
+            photos={photos}
+            durationInFrames={durationInFrames}
+            isFirst={index === 0}
+          />
         </Sequence>
       ))}
       <GrainOverlay amount={direction.grain} />

@@ -58,10 +58,12 @@ export function enterStyle(
 }
 
 /** Scene-level fade so cuts never feel abrupt. */
-export function sceneFade(frame: number, durationInFrames: number, fps: number): number {
+export function sceneFade(frame: number, durationInFrames: number, fps: number, skipFadeIn = false): number {
   const inFrames = Math.min(Math.round(fps * 0.2), Math.round(durationInFrames / 4));
   const outFrames = Math.min(Math.round(fps * 0.2), Math.round(durationInFrames / 4));
-  const fadeIn = interpolate(frame, [0, Math.max(1, inFrames)], [0, 1], { extrapolateRight: 'clamp' });
+  const fadeIn = skipFadeIn
+    ? 1
+    : interpolate(frame, [0, Math.max(1, inFrames)], [0, 1], { extrapolateRight: 'clamp' });
   const fadeOut = interpolate(
     frame,
     [Math.max(1, durationInFrames - outFrames), Math.max(2, durationInFrames - 1)],

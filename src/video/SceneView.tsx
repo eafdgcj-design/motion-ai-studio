@@ -9,6 +9,7 @@ interface Props {
   direction: Direction;
   photos: string[];
   durationInFrames: number;
+  isFirst?: boolean;
 }
 
 function withEmphasis(text: string, emphasis: string | undefined, color: string) {
@@ -24,7 +25,7 @@ function withEmphasis(text: string, emphasis: string | undefined, color: string)
   );
 }
 
-export const SceneView: React.FC<Props> = ({ scene, direction, photos, durationInFrames }) => {
+export const SceneView: React.FC<Props> = ({ scene, direction, photos, durationInFrames, isFirst = false }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const unit = Math.min(width, height);
@@ -41,7 +42,7 @@ export const SceneView: React.FC<Props> = ({ scene, direction, photos, durationI
   const moveX = interpolate(progress, [0, 1], [scene.camera.xFrom, scene.camera.xTo]);
   const moveY = interpolate(progress, [0, 1], [scene.camera.yFrom, scene.camera.yTo]);
   const rotate = interpolate(progress, [0, 1], [-scene.camera.rotate, scene.camera.rotate]);
-  const fade = sceneFade(frame, durationInFrames, fps);
+  const fade = sceneFade(frame, durationInFrames, fps, isFirst);
 
   const photoSrc = scene.photoIndex !== null && scene.photoIndex !== undefined ? photos[scene.photoIndex] : undefined;
   const photoVariant = scene.photoFrame ?? 'clean';

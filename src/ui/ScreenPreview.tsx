@@ -17,14 +17,16 @@ function clock(seconds: number): string {
 export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
   const playerRef = useRef<PlayerRef>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const [playing, setPlaying] = useState(false);
-  const [frame, setFrame] = useState(0);
-  const [stage, setStage] = useState({ width: 0, height: 0 });
-
   const frames = spec.direction.scenes.reduce(
     (acc, scene) => acc + Math.max(1, Math.round(scene.seconds * spec.fps)),
     0,
   );
+  // start a beat into the hook so the paused preview already shows a composed frame
+  const startFrame = Math.min(Math.max(0, frames - 1), Math.round(spec.fps * 0.7));
+
+  const [playing, setPlaying] = useState(false);
+  const [frame, setFrame] = useState(startFrame);
+  const [stage, setStage] = useState({ width: 0, height: 0 });
   const ratio = spec.width / spec.height;
 
   useEffect(() => {
@@ -78,8 +80,9 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
         <div ref={stageRef} className="flex w-full items-center justify-center" style={{ height: 'min(58vh, 620px)' }}>
           {width > 0 ? (
             <div
-              className="overflow-hidden rounded-xl bg-black shadow-soft"
-              style={{ width, height }}
+              dir="ltr"
+              className="relative overflow-hidden rounded-xl bg-black shadow-soft"
+              style={{ width, height, direction: 'ltr' }}
             >
               <Player
                 ref={playerRef}
@@ -91,11 +94,26 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
                 compositionHeight={spec.height}
                 controls={false}
                 loop={false}
+                initialFrame={startFrame}
                 clickToPlay
                 doubleClickToFullscreen={false}
                 acknowledgeRemotionLicense
                 style={{ width: '100%', height: '100%' }}
               />
+              {!playing ? (
+                <button
+                  type="button"
+                  onClick={() => playerRef.current?.play()}
+                  aria-label="تشغيل المعاينة"
+                  className="absolute inset-0 grid place-items-center bg-ink/15 transition hover:bg-ink/20"
+                >
+                  <span className="grid h-14 w-14 place-items-center rounded-full bg-ivory/95 text-ink shadow-soft">
+                    <svg width="18" height="18" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+                      <path d="M3 1.9v10.2c0 .8.9 1.3 1.6.9l8-5.1a1 1 0 0 0 0-1.7l-8-5.1A1 1 0 0 0 3 1.9Z" />
+                    </svg>
+                  </span>
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
