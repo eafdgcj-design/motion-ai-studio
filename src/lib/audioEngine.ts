@@ -398,3 +398,95 @@ export class PreviewAudio {
     return await renderSoundOffline(kind, mood, level);
   }
 }
+
+/**
+ * Offline mix of one video: music (with a 2s fade-out) + every scheduled SFX,
+ * at the volumes the user set in the preview. Used by the exporter.
+ */
+export async function renderMix(options: {
+  spec: VideoSpec;
+  music: AudioBuffer | null;
+  musicVolume: number;
+  sfxVolume: number;
+  sampleRate?: number;
+}): Promise<AudioBuffer> {
+  const { spec, music, musicVolume, sfxVolume } = options;
+  const sampleRate = options.sampleRate ?? 44100;
+  const duration = spec.direction.scenes.reduce((total, scene) => total + scene.seconds, 0);
+  const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(duration * sampleRate)), sampleRate);
+
+  const sfxBus = ctx.createGain();
+  sfxBus.gain.value = sfxVolume;
+  sfxBus.connect(ctx.destination);
+
+  if (music) {
+    const musicBus = ctx.createGain();
+    musicBus.connect(ctx.destination);
+    const fadeStart = Math.max(0, duration - 2);
+    musicBus.gain.setValueAtTime(musicVolume, 0);
+    musicBus.gain.setValueAtTime(musicVolume, fadeStart);
+    musicBus.gain.linearRampToValueAtTime(0.0001, duration);
+
+    const source = ctx.createBufferSource();
+    source.buffer = music;
+    source.loop = true;
+    source.connect(musicBus);
+    source.start(0);
+    source.stop(duration);
+  }
+
+  let sceneStart = 0;
+  for (const scene of spec.direction.scenes) {
+    for (const event of scene.soundEvents ?? []) {
+      const at = sceneStart + Math.min(0.98, Math.max(0, event.at)) * scene.seconds;
+      const length = event.kind === 'ambient' ? Math.max(1, scene.seconds - (at - sceneStart)) : 1.6;
+      scheduleSound(ctx, sfxBus, event.kind, at, spec.direction.audioMood, event.gain, length);
+    }
+    sceneStart += scene.seconds;
+  }
+
+  return await ctx.startRendering();
+}
+
+/** 16-bit PCM WAV, so Remotion's <Audio> can decode the mix during export. */
+export function audioBufferToWav(buffer: AudioBuffer): Blob {
+  const channels = Math.min(2, buffer.numberOfChannels);
+  const length = buffer.length;
+  const bytesPerSample = 2;
+  const blockAlign = channels * bytesPerSample;
+  const dataSize = length * blockAlign;
+  const arrayBuffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(arrayBuffer);
+
+  const writeText = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+
+  writeText(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeText(8, 'WAVE');
+  writeText(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, buffer.sampleRate, true);
+  view.setUint32(28, buffer.sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeText(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const channelData: Float32Array[] = [];
+  for (let c = 0; c < channels; c += 1) channelData.push(buffer.getChannelData(c));
+
+  let offset = 44;
+  for (let i = 0; i < length; i += 1) {
+    for (let c = 0; c < channels; c += 1) {
+      const sample = Math.max(-1, Math.min(1, channelData[c][i]));
+      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      offset += 2;
+    }
+  }
+
+  return new Blob([arrayBuffer], { type: 'audio/wav' });
+}

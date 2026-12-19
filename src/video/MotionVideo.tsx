@@ -1,16 +1,19 @@
 import { AbsoluteFill, Sequence, useVideoConfig } from 'remotion';
+import { Audio } from '@remotion/media';
 import type { VideoSpec } from '../types/video';
 import { Background } from './Background';
 import { GrainOverlay } from './Grain';
 import { SceneView } from './SceneView';
 
-export interface MotionVideoProps {
+export type MotionVideoProps = {
   spec: VideoSpec;
   photos: string[];
-}
+  /** only set during export: the offline mix, so the renderer muxes real audio */
+  audioSrc?: string;
+};
 
 /** The preview engine: one continuous world, scenes cut on a shared camera rhythm. */
-export const MotionVideo: React.FC<MotionVideoProps> = ({ spec, photos }) => {
+export const MotionVideo: React.FC<MotionVideoProps> = ({ spec, photos, audioSrc }) => {
   const { fps } = useVideoConfig();
   const { direction } = spec;
 
@@ -44,6 +47,7 @@ export const MotionVideo: React.FC<MotionVideoProps> = ({ spec, photos }) => {
         </Sequence>
       ))}
       <GrainOverlay amount={direction.grain} />
+      {audioSrc ? <Audio src={audioSrc} /> : null}
     </AbsoluteFill>
   );
 };

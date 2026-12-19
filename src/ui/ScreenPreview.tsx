@@ -1,6 +1,7 @@
 import { Player, type PlayerRef } from '@remotion/player';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BUILT_IN_TRACKS, PreviewAudio, renderTrack, type MusicTrackDef } from '../lib/audioEngine';
+import { downloadBlob, exportVideo, type ExportQuality, type ExportResult } from '../lib/exportVideo';
 import { listUploads, saveUpload, type StoredTrack } from '../lib/musicLibrary';
 import type { VideoSpec } from '../types/video';
 import { MotionVideo } from '../video/MotionVideo';
@@ -43,6 +44,15 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
   const [auditioning, setAuditioning] = useState<string | null>(null);
   const [musicBusy, setMusicBusy] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const [quality, setQuality] = useState<ExportQuality>('720p');
+  const [exportState, setExportState] = useState<
+    | { status: 'idle' }
+    | { status: 'running'; percent: number; stage: string }
+    | ({ status: 'done' } & ExportResult)
+    | { status: 'error'; message: string }
+  >({ status: 'idle' });
+  const abortRef = useRef<AbortController | null>(null);
 
   const engine = useCallback((): PreviewAudio => {
     if (!audioRef.current) audioRef.current = new PreviewAudio();
@@ -207,6 +217,42 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
     }
     setUploads((current) => [saved, ...current]);
     setMusicChoice(saved.id);
+  };
+
+  const startExport = async () => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    playerRef.current?.pause();
+    engine().stop();
+    setExportState({ status: 'running', percent: 2, stage: 'بنجهّز الصوت…' });
+    try {
+      const result = await exportVideo({
+        spec,
+        photos,
+        music: musicBuffer,
+        musicVolume,
+        sfxVolume,
+        quality,
+        signal: controller.signal,
+        onProgress: (percent, stage) => setExportState({ status: 'running', percent, stage }),
+      });
+      setExportState({ status: 'done', ...result });
+      downloadBlob(result.blob, `motion-ai-studio-${Date.now()}.${result.format}`);
+    } catch (error) {
+      if (controller.signal.aborted) {
+        setExportState({ status: 'idle' });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'التصدير فشل.';
+      setExportState({
+        status: 'error',
+        message: /webcodecs|not supported|unsupported/i.test(message)
+          ? 'المتصفح ده مش بيدعم التصدير. جرّب Chrome على أندرويد أو Safari حديث.'
+          : message,
+      });
+    } finally {
+      abortRef.current = null;
+    }
   };
 
   const ratio = spec.width / spec.height;
@@ -415,11 +461,73 @@ export const ScreenPreview: React.FC<Props> = ({ spec, photos, onNew }) => {
         </div>
       </div>
 
-      <div>
-        <button type="button" className="btn-primary" disabled>
-          تحميل الفيديو
-        </button>
-        <p className="mt-2 text-center text-[11px] text-ink/40">تصدير MP4 بيتفعّل في المرحلة ٣، بالصوت اللي سمعته هنا.</p>
+      <div className="card p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[13px] font-semibold text-ink">الجودة</p>
+          <div className="flex gap-1.5">
+            {(['720p', '1080p'] as ExportQuality[]).map((option) => (
+              <button
+                key={option}
+                type="button"
+                disabled={exportState.status === 'running'}
+                onClick={() => setQuality(option)}
+                className={`rounded-xl border px-3 py-1.5 text-[11px] font-semibold transition ${
+                  quality === option ? 'border-ink bg-ink text-ivory' : 'border-ink/12 bg-white/70 text-ink/70'
+                }`}
+              >
+                {option === '720p' ? '720p أسرع' : '1080p أعلى دقة'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {exportState.status === 'running' ? (
+          <div className="mt-3">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-ink/12">
+              <div className="h-full rounded-full bg-teal transition-all" style={{ width: `${exportState.percent}%` }} />
+            </div>
+            <div className="mt-2 flex items-center justify-between">
+              <span className="text-[11px] text-ink/60">{exportState.stage}</span>
+              <span dir="ltr" className="text-[11px] font-semibold tabular-nums text-ink/70">
+                {exportState.percent}%
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="mt-2 w-full rounded-xl border border-ink/15 py-2 text-[12px] font-semibold text-ink/70"
+            >
+              إلغاء التصدير
+            </button>
+          </div>
+        ) : (
+          <button type="button" className="btn-primary mt-3" onClick={() => void startExport()}>
+            تحميل الفيديو
+          </button>
+        )}
+
+        {exportState.status === 'done' ? (
+          <div className="mt-3 rounded-xl bg-teal/10 p-3">
+            <p className="text-[12px] font-semibold text-teal">
+              اتنزل ملف {exportState.format.toUpperCase()} ({Math.round(exportState.bytes / 1024)} كيلوبايت)
+            </p>
+            <button
+              type="button"
+              onClick={() => downloadBlob(exportState.blob, `motion-ai-studio.${exportState.format}`)}
+              className="mt-2 text-[12px] font-semibold text-ink underline underline-offset-2"
+            >
+              تحميل مرة أخرى
+            </button>
+          </div>
+        ) : null}
+
+        {exportState.status === 'error' ? (
+          <p className="mt-3 rounded-xl bg-red-50 p-3 text-[11px] leading-relaxed text-red-700">{exportState.message}</p>
+        ) : null}
+
+        <p className="mt-2 text-center text-[10px] text-ink/40">
+          التصدير بيحصل جوه المتصفح. لو الجهاز مش بيدعم MP4 بيطلع WebM وبيتعرض اسم الصيغة الحقيقي.
+        </p>
       </div>
 
       <button type="button" onClick={onNew} className="btn-ghost mx-auto">
